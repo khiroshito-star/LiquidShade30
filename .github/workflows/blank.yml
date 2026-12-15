@@ -1,0 +1,58 @@
+name: Build APK from zip
+
+on:
+  push:
+    paths:
+      - "LiquidShade30.zip"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Unzip the project
+        run: |
+          if [ ! -f LiquidShade30.zip ]; then
+            echo "::error::LiquidShade30.zip is not in the top folder of the repository."
+            exit 1
+          fi
+          rm -rf "$RUNNER_TEMP/src"
+          mkdir -p "$RUNNER_TEMP/src"
+          unzip -q LiquidShade30.zip -d "$RUNNER_TEMP/src"
+          settings=$(find "$RUNNER_TEMP/src" -name settings.gradle | head -n 1)
+          if [ -z "$settings" ]; then
+            echo "::error::settings.gradle is not inside the zip."
+            exit 1
+          fi
+          echo "PROJECT=$(dirname "$settings")" >> "$GITHUB_ENV"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build
+        run: gradle -p "$PROJECT" :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Collect the APK
+        run: cp "$PROJECT/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/LiquidShade.apk"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiquidShade-apk
+          path: LiquidShade.apk
+          if-no-files-found: error
