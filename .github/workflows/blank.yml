@@ -13,6 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -33,6 +34,19 @@ jobs:
           fi
           echo "PROJECT=$(dirname "$settings")" >> "$GITHUB_ENV"
 
+      - name: Use a Maven Central mirror (avoids HTTP 429)
+        run: |
+          cat > "$RUNNER_TEMP/mirror.init.gradle" <<'EOF'
+          beforeSettings { settings ->
+            settings.pluginManagement.repositories {
+              maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+            }
+            settings.dependencyResolutionManagement.repositories {
+              maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+            }
+          }
+          EOF
+
       - name: Set up Java
         uses: actions/setup-java@v4
         with:
@@ -43,9 +57,26 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.7"
+          cache-disabled: true
 
-      - name: Build
-        run: gradle -p "$PROJECT" :app:assembleDebug --no-daemon --stacktrace
+      - name: Build (retries on network errors)
+        run: |
+          opts="-Dorg.gradle.internal.http.connectionTimeout=120000 \
+                -Dorg.gradle.internal.http.socketTimeout=120000 \
+                -Dorg.gradle.internal.repository.max.retries=10 \
+                -Dorg.gradle.internal.repository.initial.backoff=2000"
+          for attempt in 1 2 3; do
+            echo "::group::Build attempt $attempt"
+            if gradle -I "$RUNNER_TEMP/mirror.init.gradle" -p "$PROJECT" :app:assembleDebug --no-daemon --stacktrace $opts; then
+              echo "::endgroup::"
+              exit 0
+            fi
+            echo "::endgroup::"
+            echo "Attempt $attempt failed, waiting before retrying..."
+            sleep $((attempt * 30))
+          done
+          echo "::error::The build failed 3 times. Find the first 'What went wrong' line in the logs."
+          exit 1
 
       - name: Collect the APK
         run: cp "$PROJECT/app/build/outputs/apk/debug/app-debug.apk" "$GITHUB_WORKSPACE/LiquidShade.apk"
